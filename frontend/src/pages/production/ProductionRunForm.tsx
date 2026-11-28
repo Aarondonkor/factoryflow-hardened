@@ -23,6 +23,7 @@ interface SharedInputGroup {
   input_product_id: string
   roll_weights: Record<string,string>
   output_keys: string[]
+  quantity_consumed: string
 }
 
 interface MaterialLine {
@@ -92,7 +93,8 @@ export function ProductionRunForm({
   const [materials, setMaterials] = useState<MaterialLine[]>([emptyMaterialLine(rawMaterials)])
   const [additionalOutputs, setAdditionalOutputs] = useState<AdditionalOutputLine[]>([])
   const [inputRecordingMode,setInputRecordingMode] = useState<'individual'|'shared'>('shared')
-  const [sharedGroups,setSharedGroups] = useState<SharedInputGroup[]>([])
+  const [groupQuantities,setGroupQuantities] = useState<Record<string,string>>({})
+  const [groupInputSelections,setGroupInputSelections] = useState<Record<string,string>>({})
 
 
   const updateOutput = (key: string, patch: Partial<AdditionalOutputLine>) => {
@@ -164,9 +166,37 @@ export function ProductionRunForm({
   const outputProduct = finishedGoods.find((g) => g.id === form.finished_good_id)
   const rollMode = outputProduct?.unit === 'rolls'
   const parsedWeights = parseRollWeights(form.roll_weights_text)
+  // Every selected branded finished product belongs to exactly one micron group.
+  // Operators record ONE total kg consumed per semi-finished material, not a
+  // fabricated quantity for each branded finished product.
+  const selectedFinishedOutputs = [
+    { key: 'primary', product: outputProduct, enteredMicron: form.film_thickness },
+    ...additionalOutputs.map(o => ({ key: o.key,
+      product: finishedOnlyGoods.find(g => g.id === o.finished_good_id),
+      enteredMicron: o.film_thickness })),
+  ].filter(o => Boolean(o.product))
+  const automaticInputGroups = Array.from(selectedFinishedOutputs.reduce((groups, output) => {
+    const rawMicron = output.product?.spec_thickness ??
+      (output.enteredMicron ? Number(output.enteredMicron) : null)
+    const micron = rawMicron != null && Number.isFinite(Number(rawMicron)) ? Number(rawMicron) : null
+    // An unspecified micron must not silently group unrelated finished brands.
+    const key = micron === null ? `unspecified:${output.key}` : `micron:${micron}`
+    const current = groups.get(key) ?? {key, micron, output_keys: [] as string[], names: [] as string[]}
+    current.output_keys.push(output.key)
+    current.names.push(output.product!.product_name)
+    groups.set(key, current)
+    return groups
+  }, new Map<string,{key:string;micron:number|null;output_keys:string[];names:string[]}>()).values()).map(group => {
+    const choices = semiFinishedGoods.filter(product => product.unit === 'rolls' &&
+      (group.micron === null || product.spec_thickness != null &&
+      Math.abs(Number(product.spec_thickness) - group.micron) <= 0.1))
+    const stored = groupInputSelections[group.key]
+    return {...group, choices, input_product_id:
+      choices.some(product => product.id === stored) ? stored : choices.length === 1 ? choices[0].id : ''}
+  })
   // Fetch physical rolls for every independently selected semi-finished product.
   const inputProductIds = isConversion
-    ? [...new Set([form.input_product_id, ...additionalOutputs.map(o => o.input_product_id), ...sharedGroups.map(g => g.input_product_id)].filter(Boolean))].sort().join(',')
+    ? [...new Set([form.input_product_id, ...additionalOutputs.map(o => o.input_product_id), ...automaticInputGroups.map(g => g.input_product_id)].filter(Boolean))].sort().join(',')
     : ''
   useEffect(() => {
     let active = true
@@ -191,6 +221,27 @@ export function ProductionRunForm({
     return () => { active = false }
   }, [inputProductIds, isConversion, finishedGoods])
 
+  // Allocate measured group totals across available rolls automatically.
+  // The secured database RPC still locks and validates every selected roll
+  // atomically, protecting against concurrent inventory deductions.
+  const sharedGroups: SharedInputGroup[] = automaticInputGroups.map(group => {
+    let remaining = Number(groupQuantities[group.key] || 0)
+    const allocations: Record<string,string> = {}
+    if (Number.isFinite(remaining) && remaining > 0) {
+      for (const roll of availableRollsByProduct[group.input_product_id] || []) {
+        if (remaining <= 0.000001) break
+        if (roll.micron != null && group.micron != null &&
+          Math.abs(roll.micron - group.micron) > 0.1) continue
+        const used = Math.min(remaining, roll.weight_kg)
+        // Physical stock is recorded to two decimal places.
+        const kg = Math.round(used * 100) / 100
+        if (kg > 0) {allocations[roll.id] = kg.toFixed(2); remaining -= kg}
+      }
+    }
+    return {key:group.key,input_product_id:group.input_product_id,
+      output_keys:group.output_keys,quantity_consumed:groupQuantities[group.key] || '',
+      roll_weights:allocations}
+  })
   const selectedRollIdsAcrossOutputs = new Set([
     ...selectedInputRollIds,
     ...additionalOutputs.flatMap(o => o.input_roll_ids),
@@ -280,7 +331,8 @@ export function ProductionRunForm({
     setMaterials([emptyMaterialLine(rawMaterials)])
     setAdditionalOutputs([])
     setInputRecordingMode('shared')
-    setSharedGroups([])
+    setGroupQuantities({})
+    setGroupInputSelections({})
     setSelectedInputRollIds([])
     setPrimaryRollWeights({})
   }
@@ -529,6 +581,18 @@ export function ProductionRunForm({
         addToast('Enter a valid non-negative overall waste weight in kg', 'error')
         return
       }
+      if (sharedGroups.some(group => !Number.isFinite(Number(group.quantity_consumed)) ||
+        Number(group.quantity_consumed) <= 0 ||
+        Math.abs(Math.round(Number(group.quantity_consumed) * 100) - Number(group.quantity_consumed) * 100) > 1e-6 ||
+        Math.abs(Number(group.quantity_consumed) - Object.values(group.roll_weights)
+          .reduce((sum,kg)=>sum+Number(kg),0)) > 0.005)) {
+        addToast('Enter a valid total kg for every semi-finished material. Check that enough matching physical roll stock is available.', 'error')
+        return
+      }
+      if (sharedGroups.some(group => !!rollErrorsByProduct[group.input_product_id])) {
+        addToast('Unable to load physical roll stock for a selected semi-finished material', 'error')
+        return
+      }
       if (new Set(sharedGroups.map(group => group.input_product_id)).size !== sharedGroups.length) {
         addToast('Use one input group per distinct semi-finished product. Add its source rolls to that group.', 'error')
         return
@@ -741,68 +805,8 @@ export function ProductionRunForm({
             <label><input type="radio" name="input-mode" checked={inputRecordingMode==='individual'} onChange={()=>setInputRecordingMode('individual')} /> Individual allocation per finished product</label>
             <label><input type="radio" name="input-mode" checked={inputRecordingMode==='shared'} onChange={()=>setInputRecordingMode('shared')} /> Shared total by input material</label>
           </div>
-          <p className="text-xs text-slate-600">For multiple finished products, use Shared total by input material: select the exact semi-finished source rolls and enter kg consumed from each. Material is deducted once per source roll, while all produced rolls are recorded individually. Individual allocation remains available when separately measured.</p>
-          {inputRecordingMode==='shared' && additionalOutputs.length===0 && <p className="text-xs text-slate-600">For one finished product, assign that product to a group and measure the kg consumed from its source rolls.</p>}
-        </section>}
-        {isSharedMode && <section aria-label="Shared semi-finished input groups" className="rounded-lg bg-blue-50 border border-blue-200 p-4 space-y-3">
-          <div className="flex justify-between items-center gap-2">
-            <h3 className="font-semibold">Shared input groups (measured total kg)</h3>
-            <Button type="button" variant="secondary" onClick={()=>setSharedGroups(groups=>[...groups,{
-              key:crypto.randomUUID(),input_product_id:'',roll_weights:{},output_keys:[],
-            }])}>+ Add input group</Button>
-          </div>
-          {sharedGroups.map((group,i)=>{
-            const rolls=availableRollsByProduct[group.input_product_id]||[]
-            const groupTotal=Object.values(group.roll_weights).reduce((a,v)=>a+Number(v||0),0)
-            const outputs=[{key:'primary',name:outputProduct?.product_name||'Primary output'},
-              ...additionalOutputs.map((o,j)=>({key:o.key,name:finishedOnlyGoods.find(g=>g.id===o.finished_good_id)?.product_name||`Output ${j+2}`}))]
-            return <div key={group.key} className="bg-white p-3 rounded-lg border space-y-3">
-              <div className="flex justify-between"><strong className="text-sm">Input group {i+1}</strong>
-                <Button type="button" variant="secondary" onClick={()=>setSharedGroups(items=>items.filter(g=>g.key!==group.key))}>Remove</Button></div>
-              <Select label="Semi-finished input product (micron)" value={group.input_product_id}
-                onChange={e=>setSharedGroups(items=>items.map(g=>g.key===group.key?{...g,input_product_id:e.target.value,roll_weights:{}}:g))} required>
-                <option value="">— Select material —</option>
-                {semiFinishedGoods.filter(g=>g.unit==='rolls').map(g=><option key={g.id} value={g.id}>{g.product_name} ({g.spec_thickness??'—'} µ)</option>)}
-              </Select>
-              <p className="text-sm font-medium">Finished products sharing this input (no per-product kg required)</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {outputs.map(o=><label key={o.key} className="text-sm flex items-center gap-2">
-                  <input type="checkbox" checked={group.output_keys.includes(o.key)}
-                    onChange={e=>setSharedGroups(items=>items.map(g=>g.key===group.key?{
-                      ...g,output_keys:e.target.checked?[...g.output_keys,o.key]:g.output_keys.filter(key=>key!==o.key),
-                    }:g))} /> {o.name}
-                </label>)}
-              </div>
-              <p className="text-sm font-medium">Source rolls and total measured kg used</p>
-              {rollErrorsByProduct[group.input_product_id] && <p role="alert" className="text-red-700">{rollErrorsByProduct[group.input_product_id]}</p>}
-              <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {rolls.map(roll=><div key={roll.id} className="text-xs border p-2 rounded">
-                  <label className="flex gap-2 items-center">
-                    <input type="checkbox" checked={group.roll_weights[roll.id]!==undefined}
-                      onChange={e=>setSharedGroups(items=>items.map(g=>g.key===group.key?{
-                        ...g,roll_weights:e.target.checked?{...g.roll_weights,[roll.id]:''}:Object.fromEntries(Object.entries(g.roll_weights).filter(([id])=>id!==roll.id)),
-                      }:g))} /> Roll #{roll.roll_no} · {roll.weight_kg} kg remaining
-                  </label>
-                  {group.roll_weights[roll.id]!==undefined && <Input label="Total kg consumed from roll" type="number" min="0.01" max={roll.weight_kg} step="0.01"
-                    value={group.roll_weights[roll.id]} onChange={e=>setSharedGroups(items=>items.map(g=>g.key===group.key?{
-                      ...g,roll_weights:{...g.roll_weights,[roll.id]:e.target.value},
-                    }:g))} required />}
-                </div>)}
-              </div>
-              <p className="text-sm">Total group input: <strong>{groupTotal.toFixed(2)} kg</strong></p>
-            </div>
-          })}
-          {sharedGroups.length>0 && <div className="rounded-lg border border-blue-300 bg-white p-3 text-sm space-y-1" aria-live="polite">
-            <p className="font-semibold">Measured material and finished-roll reconciliation</p>
-            <p>Source semi-finished: <strong>{sharedInputKg.toFixed(2)} kg</strong></p>
-            <p>Individual finished output weights: <strong>{sharedFinishedKg.toFixed(2)} kg</strong></p>
-            <p>Overall waste / process loss: <strong>{Number.isFinite(enteredWasteKg) ? enteredWasteKg.toFixed(2) : '—'} kg</strong></p>
-            {allOutputsHaveKg ? <p className={Math.abs(sharedVarianceKg)<=reconciliationToleranceKg ? 'text-emerald-700 font-medium' : 'text-amber-800 font-medium'}>
-              Difference: {Number.isFinite(sharedVarianceKg) ? sharedVarianceKg.toFixed(2) : '—'} kg
-              {Math.abs(sharedVarianceKg)<=reconciliationToleranceKg ? ' · Reconciled' : ' · Must be within ±0.05 kg before posting'}
-            </p> : <p className="text-amber-800">Bundle outputs have no measured kilogram weight; verify the material balance separately.</p>}
-            <p className="text-xs text-slate-600">Finished rolls are posted individually to their branded product and assigned customer catalog; consumption is deducted from each selected physical source roll only once.</p>
-          </div>}
+          <p className="text-xs text-slate-600">Use Shared total by input material to enter one total consumed kg for each semi-finished input, regardless of the number of finished brands. Individual allocation remains available when separately measured.</p>
+          {inputRecordingMode==='shared' && additionalOutputs.length===0 && <p className="text-xs text-slate-600">For one finished product, enter the total semi-finished kg consumed below.</p>}
         </section>}
         <section aria-label="Additional production outputs" className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -810,7 +814,7 @@ export function ProductionRunForm({
               <h3 className="text-sm font-semibold text-slate-900">Additional Products</h3>
               <p className="text-xs text-slate-600">
                 Add other {isConversion ? 'finished' : 'semi-finished'} products produced in the same run.
-                {isConversion ? 'For shared inputs, associate each finished product with one source group and record the measured kg consumed from each physical semi-finished roll only once.' : 'Raw materials are deducted once for this extrusion run.'}
+                {isConversion ? 'Shared inputs are grouped automatically by micron after you select the finished products; enter one total kg per semi-finished material.' : 'Raw materials are deducted once for this extrusion run.'}
               </p>
             </div>
             <Button type="button" variant="secondary" disabled={additionalOutputs.length >= 19 || outputOptions.length === 0}
@@ -911,7 +915,9 @@ export function ProductionRunForm({
                   })()}
                   {micronMismatch(line.input_product_id, line.finished_good_id, line.film_thickness) &&
                     <p role="alert" className="text-xs text-red-700">Input micron differs from this output. Select a matching product.</p>}
-                </section>}
+                </section>
+
+}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input label="Batch ID" value={line.batch_id} onChange={(e) => updateOutput(line.key, { batch_id: e.target.value })} />
                   <Select label="Quality Grade" value={line.quality_grade}
@@ -930,6 +936,55 @@ export function ProductionRunForm({
           })}
         </section>
 
+        {isSharedMode && <section aria-label="Shared semi-finished input groups"
+          className="rounded-lg border border-blue-200 bg-blue-50 p-4 space-y-3">
+          <h3 className="text-sm font-semibold">Semi-finished quantity consumed (grouped by material)</h3>
+          <p className="text-xs text-slate-600">Select the finished branded products above. For each semi-finished
+            input below, enter its total kilograms consumed once; all listed brands share that deduction.
+            Available physical rolls are assigned automatically when you save the production run.</p>
+          {automaticInputGroups.length === 0 && <p className="text-sm text-amber-800">Select a finished product first.</p>}
+          {automaticInputGroups.map(group => {
+            const input = semiFinishedGoods.find(product => product.id === group.input_product_id)
+            const availableKg = (availableRollsByProduct[group.input_product_id] || [])
+              .filter(roll => group.micron === null || roll.micron === null ||
+                Math.abs(roll.micron - group.micron) <= 0.1)
+              .reduce((total,roll) => total + roll.weight_kg, 0)
+            const assigned = sharedGroups.find(item => item.key === group.key)
+            const assignedKg = Object.values(assigned?.roll_weights || {}).reduce((total,kg)=>total+Number(kg),0)
+            return <div key={group.key} className="space-y-2 rounded-lg border bg-white p-3">
+              <p className="text-sm font-semibold">{group.micron === null ? 'Specify semi-finished material' : `${group.micron} µm semi-finished material`}</p>
+              <p className="text-xs text-slate-600">Used for: {group.names.join(', ')}</p>
+              <Select label="Semi-finished input product" required value={group.input_product_id}
+                onChange={e => setGroupInputSelections(items => ({...items,[group.key]:e.target.value}))}>
+                <option value="">— Select semi-finished material —</option>
+                {group.choices.map(product => <option key={product.id} value={product.id}>
+                  {product.product_name} ({product.spec_thickness ?? '—'} µm)
+                </option>)}
+              </Select>
+              {group.choices.length === 0 && <p role="alert" className="text-xs text-red-700">
+                No matching roll-counted semi-finished input exists. Check product micron specifications.</p>}
+              <Input label={`Total quantity consumed for ${input?.product_name || 'this material'} (kg)`}
+                type="number" min="0.01" step="0.01" required
+                value={groupQuantities[group.key] || ''}
+                onChange={e => setGroupQuantities(items => ({...items,[group.key]:e.target.value}))}/>
+              {rollErrorsByProduct[group.input_product_id] && <p role="alert" className="text-xs text-red-700">
+                {rollErrorsByProduct[group.input_product_id]}</p>}
+              {input && <p className="text-xs text-slate-600">
+                {availableKg.toFixed(2)} kg available in listed rolls · {assignedKg.toFixed(2)} kg assigned automatically
+              </p>}
+            </div>
+          })}
+          <div className="rounded-lg border border-blue-300 bg-white p-3 text-sm space-y-1" aria-live="polite">
+            <p className="font-semibold">Material balance</p>
+            <p>Total semi-finished consumed: <strong>{sharedInputKg.toFixed(2)} kg</strong></p>
+            <p>Finished output: <strong>{sharedFinishedKg.toFixed(2)} kg</strong></p>
+            <p>Overall waste: <strong>{Number.isFinite(enteredWasteKg) ? enteredWasteKg.toFixed(2) : '—'} kg</strong></p>
+            {allOutputsHaveKg && <p className={Math.abs(sharedVarianceKg)<=reconciliationToleranceKg ?
+              'text-emerald-700 font-medium' : 'text-amber-800 font-medium'}>
+              Balance difference: {sharedVarianceKg.toFixed(2)} kg
+            </p>}
+          </div>
+        </section>}
         {isSharedMode && <section className="border-t pt-3 space-y-3" aria-label="Shared conversion process settings">
           <p className="font-medium text-sm">Conversion process settings</p>
           {isCutting && <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
