@@ -91,7 +91,7 @@ export function ProductionRunForm({
 
   const [materials, setMaterials] = useState<MaterialLine[]>([emptyMaterialLine(rawMaterials)])
   const [additionalOutputs, setAdditionalOutputs] = useState<AdditionalOutputLine[]>([])
-  const [inputRecordingMode,setInputRecordingMode] = useState<'individual'|'shared'>('individual')
+  const [inputRecordingMode,setInputRecordingMode] = useState<'individual'|'shared'>('shared')
   const [sharedGroups,setSharedGroups] = useState<SharedInputGroup[]>([])
 
 
@@ -153,7 +153,7 @@ export function ProductionRunForm({
 
   const selectedMachine = machines.find((m) => m.id === form.machine_id)
   const isConversion = selectedMachine?.stage === 'conversion'
-  const isSharedMode = isConversion && additionalOutputs.length > 0 && inputRecordingMode === 'shared'
+  const isSharedMode = isConversion && inputRecordingMode === 'shared'
   const isPrinting = isConversion && form.process_type === 'printing'
   const isCutting = isConversion && form.process_type === 'cutting'
   const outputOptions = isConversion ? finishedOnlyGoods : semiFinishedGoods
@@ -244,6 +244,28 @@ export function ProductionRunForm({
   const weightsTotal = parsedWeights.reduce((sum, w) => sum + (Number.isFinite(w) ? w : 0), 0)
   const proportionTotal = materials.reduce((sum, m) => sum + (parseFloat(m.proportion_pct) || 0), 0)
 
+  // Shared input consumption is a physical-kg ledger. Output is credited as
+  // individual branded rolls; never allocate input kilograms arbitrarily to brands.
+  // Waste is measured for the whole conversion run, not guessed for each brand.
+  const finishedOutputLines = [
+    { key: 'primary', product: outputProduct, weightText: form.roll_weights_text,
+      quantity: form.output_quantity },
+    ...additionalOutputs.map(o => ({ key: o.key,
+      product: finishedOnlyGoods.find(g => g.id === o.finished_good_id),
+      weightText: o.roll_weights_text, quantity: o.output_quantity })),
+  ]
+  const sharedInputKg = sharedGroups.reduce((total, group) => total +
+    Object.values(group.roll_weights).reduce((kg, weight) => kg + Number(weight || 0), 0), 0)
+  const allOutputsHaveKg = finishedOutputLines.every(line =>
+    line.product?.unit === 'rolls' || line.product?.unit === 'kg')
+  const sharedFinishedKg = finishedOutputLines.reduce((total, line) => total + (
+    line.product?.unit === 'rolls'
+      ? parseRollWeights(line.weightText).reduce((kg, weight) => kg + (Number.isFinite(weight) ? weight : 0), 0)
+      : line.product?.unit === 'kg' ? Number(line.quantity || 0) : 0), 0)
+  const enteredWasteKg = Number(form.waste_quantity)
+  const sharedVarianceKg = sharedInputKg - sharedFinishedKg - enteredWasteKg
+  const reconciliationToleranceKg = 0.05
+
   const handleMachineChange = (machineId: string) => {
     const machine = machines.find((m) => m.id === machineId)
     const conversion = machine?.stage === 'conversion'
@@ -257,7 +279,7 @@ export function ProductionRunForm({
     })
     setMaterials([emptyMaterialLine(rawMaterials)])
     setAdditionalOutputs([])
-    setInputRecordingMode('individual')
+    setInputRecordingMode('shared')
     setSharedGroups([])
     setSelectedInputRollIds([])
     setPrimaryRollWeights({})
@@ -417,8 +439,6 @@ export function ProductionRunForm({
       }
     }
 
-    setLoading(true)
-
     const materialRows = isConversion ? [] : materials
       .filter((m) => m.raw_material_id && parseFloat(m.quantity_kg) > 0)
       .map((m) => ({
@@ -504,6 +524,20 @@ export function ProductionRunForm({
       roll_allocations:Object.entries(g.roll_weights).filter(([,kg])=>Number(kg)>0)
         .map(([roll_id,kg])=>({roll_id,weight_kg:Number(kg)})),
     }))
+    if (isSharedMode) {
+      if (!Number.isFinite(enteredWasteKg) || enteredWasteKg < 0) {
+        addToast('Enter a valid non-negative overall waste weight in kg', 'error')
+        return
+      }
+      if (new Set(sharedGroups.map(group => group.input_product_id)).size !== sharedGroups.length) {
+        addToast('Use one input group per distinct semi-finished product. Add its source rolls to that group.', 'error')
+        return
+      }
+      if (allOutputsHaveKg && Math.abs(sharedVarianceKg) > reconciliationToleranceKg) {
+        addToast(`Production does not reconcile: ${sharedInputKg.toFixed(2)} kg input − ${sharedFinishedKg.toFixed(2)} kg finished − ${enteredWasteKg.toFixed(2)} kg waste = ${sharedVarianceKg.toFixed(2)} kg. Correct the weights or record the measured process loss as overall waste.`, 'error')
+        return
+      }
+    }
     if(isSharedMode) {
       if(sharedGroups.length===0 || sharedGroups.some(g=>!g.input_product_id ||
         g.output_keys.length===0 || Object.values(g.roll_weights).length===0)) {
@@ -537,6 +571,7 @@ export function ProductionRunForm({
         }
       }
     }
+    setLoading(true)
     const { error } = isSharedMode
       ? await supabase.rpc('post_shared_conversion_run', {
           p_run: runPayload,p_additional_outputs: moreOutputs,p_input_groups: groupPayload,
@@ -706,8 +741,8 @@ export function ProductionRunForm({
             <label><input type="radio" name="input-mode" checked={inputRecordingMode==='individual'} onChange={()=>setInputRecordingMode('individual')} /> Individual allocation per finished product</label>
             <label><input type="radio" name="input-mode" checked={inputRecordingMode==='shared'} onChange={()=>setInputRecordingMode('shared')} /> Shared total by input material</label>
           </div>
-          <p className="text-xs text-slate-600">Shared mode records the total kg used by each semi-finished material, linked to multiple finished outputs. It does not estimate per-brand input quantities.</p>
-          {inputRecordingMode==='shared' && additionalOutputs.length===0 && <p className="text-xs text-amber-700">Add another finished product to enable shared input groups.</p>}
+          <p className="text-xs text-slate-600">For multiple finished products, use Shared total by input material: select the exact semi-finished source rolls and enter kg consumed from each. Material is deducted once per source roll, while all produced rolls are recorded individually. Individual allocation remains available when separately measured.</p>
+          {inputRecordingMode==='shared' && additionalOutputs.length===0 && <p className="text-xs text-slate-600">For one finished product, assign that product to a group and measure the kg consumed from its source rolls.</p>}
         </section>}
         {isSharedMode && <section aria-label="Shared semi-finished input groups" className="rounded-lg bg-blue-50 border border-blue-200 p-4 space-y-3">
           <div className="flex justify-between items-center gap-2">
@@ -757,6 +792,17 @@ export function ProductionRunForm({
               <p className="text-sm">Total group input: <strong>{groupTotal.toFixed(2)} kg</strong></p>
             </div>
           })}
+          {sharedGroups.length>0 && <div className="rounded-lg border border-blue-300 bg-white p-3 text-sm space-y-1" aria-live="polite">
+            <p className="font-semibold">Measured material and finished-roll reconciliation</p>
+            <p>Source semi-finished: <strong>{sharedInputKg.toFixed(2)} kg</strong></p>
+            <p>Individual finished output weights: <strong>{sharedFinishedKg.toFixed(2)} kg</strong></p>
+            <p>Overall waste / process loss: <strong>{Number.isFinite(enteredWasteKg) ? enteredWasteKg.toFixed(2) : '—'} kg</strong></p>
+            {allOutputsHaveKg ? <p className={Math.abs(sharedVarianceKg)<=reconciliationToleranceKg ? 'text-emerald-700 font-medium' : 'text-amber-800 font-medium'}>
+              Difference: {Number.isFinite(sharedVarianceKg) ? sharedVarianceKg.toFixed(2) : '—'} kg
+              {Math.abs(sharedVarianceKg)<=reconciliationToleranceKg ? ' · Reconciled' : ' · Must be within ±0.05 kg before posting'}
+            </p> : <p className="text-amber-800">Bundle outputs have no measured kilogram weight; verify the material balance separately.</p>}
+            <p className="text-xs text-slate-600">Finished rolls are posted individually to their branded product and assigned customer catalog; consumption is deducted from each selected physical source roll only once.</p>
+          </div>}
         </section>}
         <section aria-label="Additional production outputs" className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -764,7 +810,7 @@ export function ProductionRunForm({
               <h3 className="text-sm font-semibold text-slate-900">Additional Products</h3>
               <p className="text-xs text-slate-600">
                 Add other {isConversion ? 'finished' : 'semi-finished'} products produced in the same run.
-                {isConversion ? 'Choose a semi-finished input for each product. One physical roll may supply multiple finished products; record its kg used for each output.' : 'Raw materials are deducted once for this extrusion run.'}
+                {isConversion ? 'For shared inputs, associate each finished product with one source group and record the measured kg consumed from each physical semi-finished roll only once.' : 'Raw materials are deducted once for this extrusion run.'}
               </p>
             </div>
             <Button type="button" variant="secondary" disabled={additionalOutputs.length >= 19 || outputOptions.length === 0}
