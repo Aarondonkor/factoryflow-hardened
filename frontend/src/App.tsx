@@ -17,6 +17,7 @@ import { HRPage } from '@/pages/hr/HRPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { StaffSignupPage } from '@/pages/StaffSignupPage'
 import { FinancePage } from '@/pages/finance/FinancePage'
+import { AdminComplaintsPage } from '@/pages/admin/AdminComplaintsPage'
 
 export default function App() {
   const initialize = useAuthStore((s) => s.initialize)
@@ -67,6 +68,7 @@ export default function App() {
             }
           />
           <Route path="finance" element={<RoleGate allow={(role) => role === 'admin'} redirectTo="/"><FinancePage /></RoleGate>} />
+          <Route path="complaints" element={<RoleGate allow={(role) => role === 'admin'} redirectTo="/"><AdminComplaintsPage /></RoleGate>} />
           <Route
             path="hr"
             element={

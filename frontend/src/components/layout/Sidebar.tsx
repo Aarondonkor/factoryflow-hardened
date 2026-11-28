@@ -18,6 +18,7 @@ const navItems = [
   { path: '/inventory', label: 'Inventory', Icon: InventoryIcon, module: 'inventory' as const },
   { path: '/sales', label: 'Sales', Icon: SalesIcon, module: 'sales' as const },
   { path: '/finance', label: 'Accounting & Finance', Icon: SalesIcon, module: 'settings' as const },
+  { path: '/complaints', label: 'Complaints', Icon: SalesIcon, module: 'settings' as const },
   { path: '/hr', label: 'HR', Icon: HRIcon, module: 'hr' as const },
   { path: '/settings', label: 'Settings', Icon: SettingsIcon, module: 'settings' as const },
 ]
@@ -30,7 +31,10 @@ interface SidebarProps {
 export function Sidebar({ open, onClose }: SidebarProps) {
   const canAccessModule = useAuthStore((s) => s.canAccessModule)
   const profile = useAuthStore((s) => s.profile)
-  const visibleItems = navItems.filter((item) => item.path === '/finance' ? profile?.role === 'admin' : canAccessModule(item.module))
+  const visibleItems = navItems.filter((item) => {
+    if (item.path === '/finance' || item.path === '/complaints') return profile?.role === 'admin'
+    return canAccessModule(item.module)
+  })
 
   return (
     <>

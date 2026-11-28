@@ -3,24 +3,24 @@ import { supabase } from '@/lib/supabase'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useAuthStore } from '@/stores/authStore'
 import { useToastStore } from '@/stores/toastStore'
-import type { ProductionRun, MachineDowntime, Machine, RawMaterial, FinishedGood } from '@/types/database'
+import type { ProductionRun, MachineDowntime, Machine, FinishedGood } from '@/types/database'
 import { formatDate, formatNumber, SHIFT_LABELS } from '@/lib/format'
 import { Card, StatCard } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { ResponsiveTable, TableRow } from '@/components/ui/Table'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { PageTabs } from '@/components/ui/PageTabs'
-import { ProductionRunForm } from './ProductionRunForm'
+import { ProductionActivityForm } from './ProductionActivityForm'
 import { DowntimeForm } from './DowntimeForm'
 
-type Tab = 'runs' | 'downtime' | 'summary'
+type Tab = 'runs' | 'activity' | 'downtime' | 'summary'
 
 export function ProductionPage() {
   const [tab, setTab] = useState<Tab>('runs')
   const [runs, setRuns] = useState<ProductionRun[]>([])
+  const [activity,setActivity]=useState<{id:string;run_date:string;operator_name:string;waste_kg:number;machine_parameters:string|null;qc_status:string;qc_checks:string|null;remarks:string|null;machines:{name:string}|null;conversion_activity_outputs:{finished_goods:{product_name:string}|null;input_product:{product_name:string}|null}[];conversion_activity_input_groups:{id:string;consumed_weight_kg:number;input_product:{product_name:string}|null;conversion_activity_input_rolls:{consumed_weight_kg:number;product_rolls:{roll_no:number}|null}[]}[]}[]>([])
   const [downtimes, setDowntimes] = useState<MachineDowntime[]>([])
   const [machines, setMachines] = useState<Machine[]>([])
-  const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([])
   const [finishedGoods, setFinishedGoods] = useState<FinishedGood[]>([])
   const [loading, setLoading] = useState(true)
   const [fetchError,setFetchError] = useState<string | null>(null)
@@ -32,7 +32,7 @@ export function ProductionPage() {
 
   const fetchData = async (silent = false) => {
     if (!silent) setLoading(true)
-    const [runsRes, dtRes, machRes, rawRes, finRes] = await Promise.all([
+    const [runsRes, dtRes, machRes, finRes, activityRes] = await Promise.all([
       supabase
         .from('production_runs')
         .select(
@@ -46,11 +46,11 @@ export function ProductionPage() {
         .order('start_time', { ascending: false })
         .limit(50),
       supabase.from('machines').select('*').eq('is_active', true),
-      supabase.from('raw_materials').select('*').order('name'),
       supabase.from('finished_goods').select('*').order('product_name'),
+      supabase.from('conversion_activity_logs').select('id,run_date,operator_name,waste_kg,machine_parameters,qc_status,qc_checks,remarks,machines(name),conversion_activity_outputs(finished_goods:finished_goods!conversion_activity_outputs_finished_good_id_fkey(product_name),input_product:finished_goods!conversion_activity_outputs_input_product_id_fkey(product_name)),conversion_activity_input_groups(id,consumed_weight_kg,input_product:finished_goods!conversion_activity_input_groups_input_product_id_fkey(product_name),conversion_activity_input_rolls(consumed_weight_kg,product_rolls:product_rolls!conversion_activity_input_rolls_input_roll_id_fkey(roll_no)))').order('run_date',{ascending:false}).limit(100),
     ])
 
-    const failed=[runsRes,dtRes,machRes,rawRes,finRes].find(r=>r.error)
+    const failed=[runsRes,dtRes,machRes,finRes,activityRes].find(r=>r.error)
     if(failed?.error) {
       setFetchError(failed.error.message)
       if(!silent) setLoading(false)
@@ -58,9 +58,9 @@ export function ProductionPage() {
     }
     setFetchError(null)
     setRuns(runsRes.data || [])
+    setActivity((activityRes.data || []) as unknown as typeof activity)
     setDowntimes(dtRes.data || [])
     setMachines(machRes.data || [])
-    setRawMaterials(rawRes.data || [])
     setFinishedGoods(finRes.data || [])
     if (!silent) setLoading(false)
   }
@@ -88,7 +88,8 @@ export function ProductionPage() {
   )
 
   const tabs = [
-    { id: 'runs' as const, label: 'Production Runs' },
+    { id: 'runs' as const, label: 'Historical Stock-posted Runs' },
+    { id: 'activity' as const, label: 'Production Logs' },
     { id: 'downtime' as const, label: 'Downtime Log' },
     { id: 'summary' as const, label: 'Summary' },
   ]
@@ -111,9 +112,9 @@ export function ProductionPage() {
         active={tab}
         onChange={(id) => setTab(id as Tab)}
         action={
-          canWrite && tab === 'runs' ? (
+          canWrite && tab === 'activity' ? (
             <Button variant="secondary" onClick={() => setShowRunForm(true)}>
-              + Log Production Run
+              + Log Production
             </Button>
           ) : canWrite && tab === 'downtime' ? (
             <Button variant="secondary" onClick={() => setShowDowntimeForm(true)}>
@@ -122,6 +123,18 @@ export function ProductionPage() {
           ) : undefined
         }
       />
+
+      {tab === 'activity' && <Card title="Production Logs" subtitle="Finished products, semi-finished materials, machine parameters, quality checks, overall waste, remarks and one measured consumption total per semi-finished material.">
+        <div className="space-y-3">{activity.length===0?<p className="text-sm text-slate-500">No production activity logs yet.</p>:activity.map(log=><div key={log.id} className="rounded-lg border p-4 space-y-2">
+          <p className="font-semibold">{formatDate(log.run_date)} · {log.machines?.name||'Conversion machine'} · {log.operator_name}</p>
+          {log.conversion_activity_outputs.map((o,i)=><p key={i} className="text-sm">{o.finished_goods?.product_name||'Finished product'} ← {o.input_product?.product_name||'Semi-finished input'}</p>)}
+          {log.conversion_activity_input_groups?.map(g=><p key={g.id} className="text-sm font-medium">Consumed {formatNumber(g.consumed_weight_kg)} kg of {g.input_product?.product_name||'semi-finished material'} · source rolls: {g.conversion_activity_input_rolls?.map(r=>`#${r.product_rolls?.roll_no??'?'} (${formatNumber(r.consumed_weight_kg)} kg)`).join(', ')||'Not recorded'}</p>)}
+          <p className="text-sm">Machine parameters: {log.machine_parameters||'Not recorded'}</p>
+          <p className="text-sm">QC: {log.qc_status} · {log.qc_checks||'No notes'}</p>
+          <p className="text-sm">Overall waste: {formatNumber(log.waste_kg)} kg</p>
+          <p className="text-sm">Remarks: {log.remarks||'None'}</p>
+        </div>)}</div>
+      </Card>}
 
       {tab === 'runs' && (
         <Card title="Production Runs">
@@ -259,15 +272,14 @@ export function ProductionPage() {
       )}
 
       {showRunForm && (
-        <ProductionRunForm
+        <ProductionActivityForm
           machines={machines}
-          rawMaterials={rawMaterials}
           finishedGoods={finishedGoods}
           onClose={() => setShowRunForm(false)}
           onSuccess={() => {
             setShowRunForm(false)
             fetchData()
-            addToast('Production run logged — inventory updated automatically')
+            addToast('Production activity saved; inventory unchanged')
           }}
         />
       )}

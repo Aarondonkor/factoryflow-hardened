@@ -15,8 +15,9 @@ import { PageTabs } from '@/components/ui/PageTabs'
 import { OrderDetailModal } from '@/components/orders/OrderDetailModal'
 import { verifyReturnedPayment } from '@/lib/paystack'
 import { CustomerStockPage, type CustomerStock } from './CustomerStockPage'
+import { CustomerComplaints } from './CustomerComplaints'
 
-type Tab = 'my-stock' | 'place-order' | 'my-orders'
+type Tab = 'my-stock' | 'place-order' | 'my-orders' | 'transactions' | 'complaints'
 
 interface CartLine {
   finished_good_id: string
@@ -35,6 +36,8 @@ export function CustomerPortalPage() {
   const [company, setCompany] = useState<Customer | null>(null)
   const [products, setProducts] = useState<FinishedGood[]>([])
   const [orders, setOrders] = useState<Order[]>([])
+  const [transactionsError,setTransactionsError] = useState<string|null>(null)
+  const [transactions,setTransactions] = useState<{id:string;order_id:string;amount:number;payment_method:string;created_at:string;paystack_reference:string|null}[]>([])
   const [customerStock, setCustomerStock] = useState<CustomerStock[]>([])
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -57,7 +60,7 @@ export function CustomerPortalPage() {
 
   const fetchData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
-    const [companyRes, productsRes, ordersRes, availRes, ownRes, stockRes] = await Promise.all([
+    const [companyRes, productsRes, ordersRes, availRes, ownRes, stockRes, paymentsRes] = await Promise.all([
       supabase.from('customers').select('*').maybeSingle(),
       supabase.from('finished_goods').select('*').order('product_name'),
       supabase
@@ -67,6 +70,7 @@ export function CustomerPortalPage() {
       supabase.from('product_rolls').select('*').eq('status', 'available').order('roll_no'),
       supabase.from('product_rolls').select('*').not('order_item_id', 'is', null),
       supabase.rpc('customer_available_stock'),
+      supabase.from('payments').select('id,order_id,amount,payment_method,created_at,paystack_reference').order('created_at',{ascending:false}).limit(200),
     ])
 
     const failure = [companyRes,productsRes,ordersRes,availRes,ownRes,stockRes].find(r=>r.error)
@@ -75,6 +79,8 @@ export function CustomerPortalPage() {
     setCompany(companyRes.data || null)
     setProducts(productsRes.data || [])
     setOrders(ordersRes.data || [])
+    setTransactions(paymentsRes.data || [])
+    setTransactionsError(paymentsRes.error?.message || null)
     setAvailableRolls(availRes.data || [])
     setOwnRolls(ownRes.data || [])
     setCustomerStock(stockRes.data || [])
@@ -242,13 +248,14 @@ export function CustomerPortalPage() {
           { id: 'my-stock', label: 'My Stock' },
           { id: 'place-order', label: 'Place Order' },
           { id: 'my-orders', label: 'My Orders' },
+          { id: 'transactions', label: 'Transactions' },
+          { id: 'complaints', label: 'Complaints' },
         ]}
         active={tab}
         onChange={(id) => setTab(id as Tab)}
       />
 
-      {tab === 'my-stock' && <CustomerStockPage stock={customerStock} approved={isApproved}
-        onRefresh={()=>{void fetchData(true)}} onViewOrders={()=>setTab('my-orders')}/>}
+      {tab === 'my-stock' && <CustomerStockPage stock={customerStock} approved={isApproved}/>}
 
       {tab === 'place-order' && (
         <Card title={editingOrderId ? "Edit Pending Order" : "Place an Order"}>
@@ -491,6 +498,28 @@ export function CustomerPortalPage() {
           </ResponsiveTable>
         </Card>
       )}
+
+      {tab === 'transactions' && <Card title="My Transactions">
+        {transactionsError && <p role="alert" className="mb-3 text-sm text-red-700">Transactions could not load: {transactionsError}</p>}
+        <ResponsiveTable headers={['Date','Order','Method','Amount','Reference']} isEmpty={transactions.length===0}
+          emptyMessage="No recorded transactions yet">
+          {transactions.map(t => (
+  <TableRow
+    key={t.id}
+    mobileCard={
+      <div className="space-y-1">
+        <p className="font-medium">Transaction</p>
+        <p className="text-sm">Reference: {t.id}</p>
+      </div>
+    }
+    cells={[
+            formatDate(t.created_at),orders.find(o=>o.id===t.order_id)?.order_number || '—',
+            t.payment_method.replace(/_/g,' '),formatCurrency(t.amount),t.paystack_reference||'—',
+          ]} />))}
+        </ResponsiveTable>
+      </Card>}
+
+      {tab === 'complaints' && <CustomerComplaints approved={isApproved} />}
 
       {selectedOrder && (
         <OrderDetailModal

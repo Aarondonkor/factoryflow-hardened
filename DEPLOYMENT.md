@@ -1,87 +1,76 @@
-# FactoryFlow — staged deployment / migration runbook
+# FactoryFlow Hardened — Customer purchases, complaints, simplified conversion logs
 
-## Release status
+**Target:** `Aarondonkor/factoryflow-hardened`, Supabase project `dsnqcexijpcvckdcfser`.
 
-This repository is **implementation-complete as a source patch** but **NOT validated for live production**. The reviewer could compile TypeScript, lint it, run seven local Node tests, and inspect SQL/Edge code. **No Postgres database, Paystack test account, Deno runtime, staging deployment or browser E2E environment were available.** You must run the steps below in staging and repair any migration/data-incompatibility issues before switching traffic. Back up your live database and media first; do NOT casually reapply migrations already deployed.
+## Scope and important accounting behavior
 
-## 1. Required safeguards before migration
+- Customer production requests have been **disabled**. Existing made-to-order orders and deposits stay in the database, visible in order history, so finance and fulfillment records are preserved.
+- Customers can view their branded products and available stock, purchase **physical rolls already available** and other listed products, view their orders and recorded transactions, and submit complaints.
+- An administrator can view all complaints, respond, and mark them **Addressed**. The customer can see the response and status.
+- The new production logging screen records outputs and their semi-finished input *product identities*, machine parameters, quality control results, **overall waste**, and remarks. It has no per-product or shared quantity-consumed field.
+- **IMPORTANT:** The simplified operational production log **does not post inventory balances or physical rolls**. Omitting quantity consumed makes automatic stock deduction impossible to do accurately. Historical inventory-posting runs remain intact. Inventory adjustments or new finished-roll registration must still be performed through separately measured and approved inventory workflows. Do not assume logging creates stock.
 
-1. Schedule a maintenance window, put the current deployed site into read-only mode, and take a point-in-time database backup that you have tested restoring.
-2. Clone the live project to an isolated Supabase staging project with sanitized customer and employee data. Use **Paystack test keys** only in staging.
-3. Run `scripts/preflight.sql` against the current database. Manually review unexpected privileged users, previously inserted Paystack references against the Paystack dashboard, conflicting employee profiles, amount_paid > total, old payroll anomalies and roll inventory. Do not automatically delete historical data to make checks pass.
-4. Confirm migrations **001 through 016** match your actual database history. They are included for completeness. On an existing installation, apply only the new, **ordered migrations 017, 018, 019, 020, 021** once. Fresh projects need all 21 migrations in order. In this clean-install package, their **filenames have been normalized to 14-digit timestamp prefixes** so the CLI can track them; logical migration numbers 001–021 remain the same. Do not use this renamed set for an already-migrated project without reconciling its migration history.
-5. A confirmed order with an unresolved Paystack checkout cannot be cancelled until the attempt is reconciled. This avoids cancelling an order while a delayed provider settlement is still possible. A support review may be required for abandoned attempts.
-6. If legacy records violate the new constraints, repair them via a documented, approved data-cleaning migration on a copy. `017` may reject duplicate employee profiles or invalid balances; `019` may reject multiple open clock sessions.
-6. Review the already-granted admin accounts. Ordinary public registrations become **customers** regardless of the user-supplied `role`. Employee registration requires an unexpired, one-use code created by an admin in Settings; the assigned role comes from the code record, never client metadata. Bootstrap the first admin using an out-of-band SQL Editor session; never expose a signup role selector.
+## Apply to existing repository without losing newer changes
 
-### Database deployment
+1. Back up the repository, and review `git status --short` before editing.
+2. This package includes `FACTORYFLOW_CUSTOMER_COMPLAINTS_SIMPLIFIED_PRODUCTION.patch`, a unified diff against the 15 November customer portal and the **actual 27 November production files** you uploaded. Do **not** force the patch if your latest GitHub checkout has further changes (e.g. Finance route/sidebar).
+3. Review and merge the updated files from `reference-files/` when `git apply --check` fails, especially `frontend/src/App.tsx` and `frontend/src/components/layout/Sidebar.tsx`. Only add the complaints route and menu entry; **preserve your Finance route/menu** and other newer modules.
+4. Copy the new files under `new-files/` into their matching root-relative locations. Copy the new migration **before** deploying frontend changes.
+5. Replace `frontend/tests/customer-production-preorders.test.mjs` with the supplied updated test; the former test asserted the retired preorder behavior.
 
-With the Supabase CLI authenticated and linked to a **staging** project, use your normal migration workflow:
+## Suggested sequence (PowerShell, from repo root)
 
-```bash
-supabase db push
-```
-
-Or execute the ordered SQL files in the Supabase SQL Editor against staging if CLI history does not match. Never blindly replay older migrations on a populated database. After running, execute `scripts/postflight.sql` and review privilege results. Unprivileged users must not be able to invoke `record_stock_movement`, `settle_verified_paystack`, `reserve_paystack_refund`, or `complete_paystack_refund`.
-
-## 2. Deploy server functions
-
-```bash
-supabase functions deploy paystack-payment
-supabase functions deploy paystack-webhook --no-verify-jwt
-supabase functions deploy paystack-refund
-supabase functions deploy reconcile-payments --no-verify-jwt
-```
-
-Set secrets using Supabase project secret management; **never** place them in `.env` committed to Git or any `VITE_` prefixed variable:
-
-| Edge function secret | Purpose |
-|---|---|
-| `SUPABASE_URL` | Project URL (normally automatically provided) |
-| `SUPABASE_ANON_KEY` | Publishable anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only database administrator credential |
-| `PAYSTACK_SECRET_KEY` | Paystack test/live secret (`sk_...`) |
-| `PAYSTACK_WEBHOOK_SIGNING_SECRET` | New Paystack webhook secret (`whsec_...`), if enabled |
-| `SITE_URL` | Exact SPA origin, e.g. `https://factory.example.com` |
-| `ALLOWED_ORIGINS` | Comma-separated authorized SPA origins (staging/live separate) |
-| `PAYMENT_RECONCILE_TOKEN` | Unique random 32+-character scheduler bearer token |
-
-**Paystack:** In the Paystack dashboard configure the webhook URL as `https://<project-ref>.supabase.co/functions/v1/paystack-webhook`. Both the timestamped `Paystack-Signature` and legacy `x-paystack-signature` are handled. Webhook signature checks are mandatory and the handler verifies transaction or refund status with Paystack again before crediting the database. Hosted checkout uses `https://checkout.paystack.com/` and callback to `SITE_URL`. Paystack processing may be asynchronous; a refund request is **not** a refund completion.
-
-**Reconciliation:** Schedule an HTTPS POST to `.../functions/v1/reconcile-payments` about every 15 minutes with `Authorization: Bearer <PAYMENT_RECONCILE_TOKEN>`. This endpoint validates its separate high-entropy bearer secret, checks up to 40 pending payments and 40 pending refunds each call, and never credits an unverified attempt. Monitor failed counts. Alternatively have an administrator press **Check provider** on a pending refund in Sales.
-
-## 3. Deploy the frontend
-
-Node.js **22** recommended (matches CI/test runner). Netlify: base `frontend`, build command `npm ci && npm run build`, publish `frontend/dist` (when base directory is `frontend`, publish `dist`). Vercel: root directory `frontend`; build `npm run build`, output `dist`. Security headers and SPA rewrites are supplied in both `frontend/public/_headers` (Netlify) and `frontend/vercel.json` (Vercel). Review CSP in the browser console before launch.
-
-```bash
+```powershell
+cd C:\Users\sally\Projects\factoryflow-hardened-git
+# Save a copy of uncommitted changes first
+$backup = "$HOME\Downloads\factoryflow-before-033.patch"
+git diff > $backup
+# After examining/extracting patch:
+git apply --check .\FACTORYFLOW_CUSTOMER_COMPLAINTS_SIMPLIFIED_PRODUCTION.patch
+# Only if check passes:
+git apply .\FACTORYFLOW_CUSTOMER_COMPLAINTS_SIMPLIFIED_PRODUCTION.patch
+# Copy new-files/ and review code.
+npx.cmd supabase db push --remote --dry-run
+# Confirm only expected migration(s), including 20261128000033, are pending.
+# Apply after testing in a staging Supabase project:
+npx.cmd supabase db push --remote
 cd frontend
-cp .env.example .env
-# Set the PUBLIC project URL + anon key only; NEVER put secrets here
-npm ci
-npm run typecheck
-npm run lint
-npm run test
-npm run build
+npm.cmd ci --include=dev
+npm.cmd run check
+cd ..
+git status --short
+git diff --check
+# Stage only the reviewed changed/new source files, the migration and updated test.
+git commit -m "Retire customer roll preorders and add complaints and simplified production logs"
+git push origin main
 ```
 
-The provided archive's installed node_modules had only Windows Rollup binaries, so the reviewer could not build **in the Linux audit environment**. A clean `npm ci` on a supported OS downloads the correct optional package; CI verifies that. Do not include `node_modules` or `.env` in release ZIPs. The source ZIP you received excludes both.
+### New files
 
-## 4. Inventory reconciliation
+- `frontend/src/pages/customer/CustomerComplaints.tsx`
+- `frontend/src/pages/admin/AdminComplaintsPage.tsx`
+- `frontend/src/pages/production/ProductionActivityForm.tsx`
+- `supabase/migrations/20261128000033_customer_complaints_and_simplified_production_logs.sql`
 
-1. Before going live, run `SELECT * FROM public.roll_stock_discrepancies;`.
-2. For any old roll product with positive missing count, the factory supervisor must physically count **and individually weigh** those rolls. In Inventory > Finished Goods, click **Reconcile N rolls** and enter the exact measured weights. The RPC will not increase aggregate stock; it only creates the missing physical records.
-3. If counted physical rolls exceed recorded aggregate stock (negative discrepancy), investigate; do not invent weight values. A documented corrective stock operation must be designed and approved for that case.
-4. When recording a new roll-counted production output, enter the weight of **each** roll. When a conversion consumes roll-counted input, select the physical input roll IDs; the run marks them `consumed` and records the run ID. Never adjust roll aggregate stock via the generic manual adjustment dialog.
-5. Review `production_run_materials` and `stock_movements` against a few known stock/production records. Historic aggregate stock might need a manual opening-balance review.
+### Updated files
 
-## 5. Critical staging acceptance gates
+- `frontend/src/pages/customer/CustomerPortalPage.tsx`
+- `frontend/src/pages/customer/CustomerStockPage.tsx`
+- `frontend/src/pages/production/ProductionPage.tsx`
+- `frontend/src/App.tsx`
+- `frontend/src/components/layout/Sidebar.tsx`
+- `frontend/tests/customer-production-preorders.test.mjs`
 
-Run every scenario in `TEST_PLAN.md`, including negative RLS tests, two simultaneous roll reservations, empty staff orders, invalid material posting rollback, Paystack mismatch/fake payment and duplicate webhook, a real *test* refund through `refund.processed`, overnight attendance, payroll reconciliation, full and partial refunds, profile role self-edit failure, and CSP/header inspection. Confirm each transaction and expected Postgres side-effect on staging. Test recovery from network failures and restore your database backup. No production credentials are present in this ZIP.
+## Required staging acceptance checks
 
-## 6. Post-release operations
+1. Customer (approved): sees only branded stock; can purchase physically available rolls, and sees orders and payment history.
+2. No online production request button; call the old `customer_request_production_order` RPC with an authenticated test customer and confirm it is denied. Existing made-to-order orders remain viewable.
+3. Customer submits complaint; another customer's session cannot see it; unauthorized users cannot change its status.
+4. Admin sees complaint and submits a response; complaint changes to Addressed and customer sees the response. Non-admin users cannot address complaints.
+5. Production supervisor can log a 40µ semi-finished input mapped to two 40µ finished branded products, machine parameters, QC, total waste, remarks. No consumption allocation requested.
+6. Verify logging does not change `finished_goods.current_stock`, `product_rolls`, or `stock_movements`; handle stock posting through the separate inventory workflow.
+7. Verify earlier production history, Paystack, accounting/finance sidebar link, employee codes and rejected-customer controls still function.
 
-- Monitor Supabase Edge Function and Postgres logs, delayed webhooks, reconciliation-job error counts, underflow stock rejections, and failed login attempts.
-- Back up daily, test restores quarterly, document PII retention and access reviews (`SECURITY.md`), audit account roles monthly and reconcile payment processor statements with the immutable receipt/refund ledgers.
-- Use lower-privileged roles for staff; review admin role requests out of band. Establish a refunds/returns SOP for already dispatched merchandise.
-- Do not turn on production payments until live webhook and edge secrets are configured, security checks pass and your first staging Paystack transaction is verified end to end.
+## Verification
+
+27 source-level regression tests passed against the assembled source. Full TypeScript/ESLint/Vite validation could not be completed in the sandbox because installing Node dependencies timed out. The database migration has not been executed against Supabase; perform staging tests before using this with operational records.
