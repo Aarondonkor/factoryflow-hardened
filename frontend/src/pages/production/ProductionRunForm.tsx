@@ -95,8 +95,6 @@ export function ProductionRunForm({
   const [inputRecordingMode,setInputRecordingMode] = useState<'individual'|'shared'>('shared')
   const [groupQuantities,setGroupQuantities] = useState<Record<string,string>>({})
   const [groupInputSelections,setGroupInputSelections] = useState<Record<string,string>>({})
-
-
   const updateOutput = (key: string, patch: Partial<AdditionalOutputLine>) => {
     setAdditionalOutputs((outputs) => outputs.map((item) => item.key === key ? { ...item, ...patch } : item))
   }
@@ -153,6 +151,54 @@ export function ProductionRunForm({
     notes: '',
   })
 
+  const [draftReady,setDraftReady] = useState(false)
+  const [draftSavedAt,setDraftSavedAt] = useState<string | null>(null)
+  const draftKey = user?.id ? `factoryflow:production-draft:v2:${user.id}` : null
+  // Keep unfinished reports through navigation, focus changes and browser reloads.
+  // Drafts are scoped to the authenticated operator, not shared across accounts.
+  useEffect(() => {
+    setDraftReady(false)
+    if (!draftKey) return
+    try {
+      const saved = window.localStorage.getItem(draftKey)
+      if (saved) {
+        const draft = JSON.parse(saved)
+        if (draft?.version === 2 && draft.form && Array.isArray(draft.additionalOutputs) &&
+          Array.isArray(draft.materials)) {
+          setForm(old => ({...old,...draft.form}))
+          setMaterials(draft.materials)
+          setAdditionalOutputs(draft.additionalOutputs)
+          setInputRecordingMode(draft.inputRecordingMode === 'individual' ? 'individual' : 'shared')
+          setGroupQuantities(draft.groupQuantities || {})
+          setGroupInputSelections(draft.groupInputSelections || {})
+          setSelectedInputRollIds(draft.selectedInputRollIds || [])
+          setPrimaryRollWeights(draft.primaryRollWeights || {})
+          setDraftSavedAt(draft.savedAt || null)
+        }
+      }
+    } catch (error) { console.warn('Could not restore production draft',error) }
+    setDraftReady(true)
+  },[draftKey])
+  useEffect(() => {
+    if (!draftReady || !draftKey || loading) return
+    try {
+      const savedAt = new Date().toISOString()
+      window.localStorage.setItem(draftKey,JSON.stringify({
+        version:2,savedAt,form,materials,additionalOutputs,inputRecordingMode,
+        groupQuantities,groupInputSelections,selectedInputRollIds,primaryRollWeights,
+      }))
+      setDraftSavedAt(savedAt)
+    } catch (error) { console.warn('Could not save production draft',error) }
+  },[draftReady,draftKey,form,materials,additionalOutputs,inputRecordingMode,
+    groupQuantities,groupInputSelections,selectedInputRollIds,primaryRollWeights,loading])
+  const discardDraft = () => {
+    if (!window.confirm('Discard this unfinished production report?')) return
+    if (draftKey) window.localStorage.removeItem(draftKey)
+    onClose()
+  }
+
+
+
   const selectedMachine = machines.find((m) => m.id === form.machine_id)
   const isConversion = selectedMachine?.stage === 'conversion'
   const isSharedMode = isConversion && inputRecordingMode === 'shared'
@@ -187,16 +233,16 @@ export function ProductionRunForm({
     groups.set(key, current)
     return groups
   }, new Map<string,{key:string;micron:number|null;output_keys:string[];names:string[]}>()).values()).map(group => {
-    const choices = semiFinishedGoods.filter(product => product.unit === 'rolls' &&
+    const choices = semiFinishedGoods.filter(product => product.unit === 'kg' &&
       (group.micron === null || product.spec_thickness != null &&
       Math.abs(Number(product.spec_thickness) - group.micron) <= 0.1))
     const stored = groupInputSelections[group.key]
     return {...group, choices, input_product_id:
       choices.some(product => product.id === stored) ? stored : choices.length === 1 ? choices[0].id : ''}
   })
-  // Fetch physical rolls for every independently selected semi-finished product.
+  // Fetch physical rolls only for legacy individual roll-allocation mode.
   const inputProductIds = isConversion
-    ? [...new Set([form.input_product_id, ...additionalOutputs.map(o => o.input_product_id), ...automaticInputGroups.map(g => g.input_product_id)].filter(Boolean))].sort().join(',')
+    ? [...new Set([form.input_product_id, ...additionalOutputs.map(o => o.input_product_id), ...(!isSharedMode ? automaticInputGroups.map(g => g.input_product_id) : [])].filter(Boolean))].sort().join(',')
     : ''
   useEffect(() => {
     let active = true
@@ -221,27 +267,11 @@ export function ProductionRunForm({
     return () => { active = false }
   }, [inputProductIds, isConversion, finishedGoods])
 
-  // Allocate measured group totals across available rolls automatically.
-  // The secured database RPC still locks and validates every selected roll
-  // atomically, protecting against concurrent inventory deductions.
-  const sharedGroups: SharedInputGroup[] = automaticInputGroups.map(group => {
-    let remaining = Number(groupQuantities[group.key] || 0)
-    const allocations: Record<string,string> = {}
-    if (Number.isFinite(remaining) && remaining > 0) {
-      for (const roll of availableRollsByProduct[group.input_product_id] || []) {
-        if (remaining <= 0.000001) break
-        if (roll.micron != null && group.micron != null &&
-          Math.abs(roll.micron - group.micron) > 0.1) continue
-        const used = Math.min(remaining, roll.weight_kg)
-        // Physical stock is recorded to two decimal places.
-        const kg = Math.round(used * 100) / 100
-        if (kg > 0) {allocations[roll.id] = kg.toFixed(2); remaining -= kg}
-      }
-    }
-    return {key:group.key,input_product_id:group.input_product_id,
-      output_keys:group.output_keys,quantity_consumed:groupQuantities[group.key] || '',
-      roll_weights:allocations}
-  })
+  // The kg-pool RPC locks each selected product and deducts its total only once.
+  const sharedGroups: SharedInputGroup[] = automaticInputGroups.map(group => ({
+    key:group.key,input_product_id:group.input_product_id,output_keys:group.output_keys,
+    quantity_consumed:groupQuantities[group.key] || '',roll_weights:{},
+  }))
   const selectedRollIdsAcrossOutputs = new Set([
     ...selectedInputRollIds,
     ...additionalOutputs.flatMap(o => o.input_roll_ids),
@@ -305,8 +335,7 @@ export function ProductionRunForm({
       product: finishedOnlyGoods.find(g => g.id === o.finished_good_id),
       weightText: o.roll_weights_text, quantity: o.output_quantity })),
   ]
-  const sharedInputKg = sharedGroups.reduce((total, group) => total +
-    Object.values(group.roll_weights).reduce((kg, weight) => kg + Number(weight || 0), 0), 0)
+  const sharedInputKg = sharedGroups.reduce((total, group) => total + Number(group.quantity_consumed || 0), 0)
   const allOutputsHaveKg = finishedOutputLines.every(line =>
     line.product?.unit === 'rolls' || line.product?.unit === 'kg')
   const sharedFinishedKg = finishedOutputLines.reduce((total, line) => total + (
@@ -573,8 +602,7 @@ export function ProductionRunForm({
     const groupPayload = sharedGroups.map(g=>({
       input_product_id:g.input_product_id,
       output_indices:g.output_keys.map(key=>outputKeys.indexOf(key)),
-      roll_allocations:Object.entries(g.roll_weights).filter(([,kg])=>Number(kg)>0)
-        .map(([roll_id,kg])=>({roll_id,weight_kg:Number(kg)})),
+      quantity_consumed:Number(g.quantity_consumed),
     }))
     if (isSharedMode) {
       if (!Number.isFinite(enteredWasteKg) || enteredWasteKg < 0) {
@@ -583,14 +611,13 @@ export function ProductionRunForm({
       }
       if (sharedGroups.some(group => !Number.isFinite(Number(group.quantity_consumed)) ||
         Number(group.quantity_consumed) <= 0 ||
-        Math.abs(Math.round(Number(group.quantity_consumed) * 100) - Number(group.quantity_consumed) * 100) > 1e-6 ||
-        Math.abs(Number(group.quantity_consumed) - Object.values(group.roll_weights)
-          .reduce((sum,kg)=>sum+Number(kg),0)) > 0.005)) {
-        addToast('Enter a valid total kg for every semi-finished material. Check that enough matching physical roll stock is available.', 'error')
+        Math.abs(Math.round(Number(group.quantity_consumed) * 100) - Number(group.quantity_consumed) * 100) > 1e-6)) {
+        addToast('Enter a positive kg quantity with at most two decimal places for each semi-finished product.', 'error')
         return
       }
-      if (sharedGroups.some(group => !!rollErrorsByProduct[group.input_product_id])) {
-        addToast('Unable to load physical roll stock for a selected semi-finished material', 'error')
+      if (sharedGroups.some(group => Number(group.quantity_consumed) >
+        Number(semiFinishedGoods.find(g => g.id === group.input_product_id)?.current_stock ?? 0))) {
+        addToast('One or more semi-finished products have insufficient available kg stock. Refresh inventory.', 'error')
         return
       }
       if (new Set(sharedGroups.map(group => group.input_product_id)).size !== sharedGroups.length) {
@@ -604,8 +631,8 @@ export function ProductionRunForm({
     }
     if(isSharedMode) {
       if(sharedGroups.length===0 || sharedGroups.some(g=>!g.input_product_id ||
-        g.output_keys.length===0 || Object.values(g.roll_weights).length===0)) {
-        addToast('Assign every finished output to a shared semi-finished input group and enter consumed roll weights','error')
+        g.output_keys.length===0 || !(Number(g.quantity_consumed)>0))) {
+        addToast('Assign every finished output to a kg semi-finished input group and enter the total quantity consumed','error')
         return
       }
       const counts=outputKeys.map(key=>sharedGroups.filter(g=>g.output_keys.includes(key)).length)
@@ -613,31 +640,22 @@ export function ProductionRunForm({
         addToast('Each finished product must belong to exactly one shared input group','error')
         return
       }
-      const used=new Set<string>()
       for(const g of sharedGroups) {
         const input=semiFinishedGoods.find(x=>x.id===g.input_product_id)
-        if(!input || input.unit!=='rolls') {addToast('Shared groups require a roll-counted semi-finished product','error');return}
-        const selected=Object.entries(g.roll_weights)
-        if(selected.some(([id,kg])=>!Number.isFinite(Number(kg))||Number(kg)<=0 ||
-          Number(kg)>Number(availableRollWeights[id]||0)||Math.abs(Math.round(Number(kg)*100)-Number(kg)*100)>1e-6 || used.has(id))) {
-          addToast('Shared group weights must be positive, at most the available roll weight, and each roll can belong to only one group','error');return
-        }
-        for(const [id] of selected) used.add(id)
+        if(!input || input.unit!=='kg') {addToast('Choose a kg-stocked semi-finished product for each group','error');return}
         for(const key of g.output_keys) {
           const idx=outputKeys.indexOf(key)
           const product=finishedOnlyGoods.find(x=>x.id===(idx===0?form.finished_good_id:additionalOutputs[idx-1].finished_good_id))
           const thickness=idx===0?form.film_thickness:additionalOutputs[idx-1].film_thickness
-          if(!product || micronMismatch(input.id,product.id,thickness) ||
-            selected.some(([id])=>{
-              const roll=(availableRollsByProduct[input.id]||[]).find(r=>r.id===id)
-              return !roll || rollMicronMismatch(roll.micron,input.id,product.id,thickness)
-            })) {addToast('Shared input group contains an incompatible finished product or physical roll','error');return}
+          if(!product || micronMismatch(input.id,product.id,thickness)) {
+            addToast('Input micron does not match its finished products','error');return
+          }
         }
       }
     }
     setLoading(true)
     const { error } = isSharedMode
-      ? await supabase.rpc('post_shared_conversion_run', {
+      ? await supabase.rpc('post_kg_pool_conversion_run', {
           p_run: runPayload,p_additional_outputs: moreOutputs,p_input_groups: groupPayload,
         })
       : allocatedRollMode
@@ -656,11 +674,16 @@ export function ProductionRunForm({
     }
 
     setLoading(false)
+    if (draftKey) window.localStorage.removeItem(draftKey)
     onSuccess()
   }
 
   return (
     <Modal open title="Log Production Run" onClose={onClose} size="lg">
+      <div className="mb-3 flex items-center justify-between gap-3 rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">
+        <span>{draftSavedAt ? 'Draft autosaved locally. You can switch tabs or reopen this form without losing your entries.' : 'Draft autosaves in this browser for your account.'}</span>
+        <Button type="button" variant="secondary" onClick={discardDraft}>Discard draft</Button>
+      </div>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-2 gap-4">
           <Input
@@ -941,16 +964,12 @@ export function ProductionRunForm({
           <h3 className="text-sm font-semibold">Semi-finished quantity consumed (grouped by material)</h3>
           <p className="text-xs text-slate-600">Select the finished branded products above. For each semi-finished
             input below, enter its total kilograms consumed once; all listed brands share that deduction.
-            Available physical rolls are assigned automatically when you save the production run.</p>
+            The saved total is deducted from the selected semi-finished product's kg stock pool once.</p>
           {automaticInputGroups.length === 0 && <p className="text-sm text-amber-800">Select a finished product first.</p>}
           {automaticInputGroups.map(group => {
             const input = semiFinishedGoods.find(product => product.id === group.input_product_id)
-            const availableKg = (availableRollsByProduct[group.input_product_id] || [])
-              .filter(roll => group.micron === null || roll.micron === null ||
-                Math.abs(roll.micron - group.micron) <= 0.1)
-              .reduce((total,roll) => total + roll.weight_kg, 0)
-            const assigned = sharedGroups.find(item => item.key === group.key)
-            const assignedKg = Object.values(assigned?.roll_weights || {}).reduce((total,kg)=>total+Number(kg),0)
+            const availableKg = Number(input?.current_stock || 0)
+            const requestedKg = Number(groupQuantities[group.key] || 0)
             return <div key={group.key} className="space-y-2 rounded-lg border bg-white p-3">
               <p className="text-sm font-semibold">{group.micron === null ? 'Specify semi-finished material' : `${group.micron} µm semi-finished material`}</p>
               <p className="text-xs text-slate-600">Used for: {group.names.join(', ')}</p>
@@ -962,15 +981,14 @@ export function ProductionRunForm({
                 </option>)}
               </Select>
               {group.choices.length === 0 && <p role="alert" className="text-xs text-red-700">
-                No matching roll-counted semi-finished input exists. Check product micron specifications.</p>}
+                No matching kg-stocked semi-finished product exists. Check product micron specifications.</p>}
               <Input label={`Total quantity consumed for ${input?.product_name || 'this material'} (kg)`}
                 type="number" min="0.01" step="0.01" required
                 value={groupQuantities[group.key] || ''}
                 onChange={e => setGroupQuantities(items => ({...items,[group.key]:e.target.value}))}/>
-              {rollErrorsByProduct[group.input_product_id] && <p role="alert" className="text-xs text-red-700">
-                {rollErrorsByProduct[group.input_product_id]}</p>}
-              {input && <p className="text-xs text-slate-600">
-                {availableKg.toFixed(2)} kg available in listed rolls · {assignedKg.toFixed(2)} kg assigned automatically
+              {input && <p className={`text-xs ${requestedKg > availableKg ? 'text-red-700' : 'text-slate-600'}`}>
+                {availableKg.toFixed(2)} kg available in this product's stock pool
+                {requestedKg > availableKg ? ' · Requested amount exceeds stock' : ''}
               </p>}
             </div>
           })}

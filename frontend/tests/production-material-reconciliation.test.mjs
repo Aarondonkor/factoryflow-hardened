@@ -8,7 +8,7 @@ const sql = readFileSync(new URL('../../supabase/migrations/20261128000035_conve
 
 test('shared source rolls deduct once and preserve individual finished roll weights', () => {
   assert.match(form, /p_input_groups: groupPayload/)
-  assert.match(form, /roll_allocations:Object\.entries\(g\.roll_weights\)/)
+  assert.match(form, /post_kg_pool_conversion_run/, 'Production logging must use the kg-pool posting function')
   assert.match(form, /roll_weights: product\.unit === 'rolls' \? weights : null/)
   assert.match(sql, /UPDATE public\.product_rolls SET weight_kg=v_left/)
   assert.match(sql, /A physical roll cannot be counted in two shared input groups/)

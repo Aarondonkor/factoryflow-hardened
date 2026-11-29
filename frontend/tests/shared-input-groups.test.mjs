@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..','..')
 const migration=readFileSync(resolve(root,'supabase/migrations/20261127000032_shared_conversion_input_groups.sql'),'utf8')
 const form=readFileSync(resolve(root,'frontend/src/pages/production/ProductionRunForm.tsx'),'utf8')
+const kgMigration=readFileSync(resolve(root,'supabase/migrations/20261128000036_kg_pool_conversion_logging.sql'),'utf8')
 const page=readFileSync(resolve(root,'frontend/src/pages/production/ProductionPage.tsx'),'utf8')
 
 test('shared input groups have dedicated ledger and member/output links',()=>{
@@ -32,6 +33,8 @@ test('shared mode does not invent individual brand input quantities',()=>{
   assert.match(form,/inputRecordingMode/)
   assert.match(form,/Shared total by input material/)
   assert.match(form,/output_indices/)
-  assert.match(form,/post_shared_conversion_run/)
+  assert.match(migration,/post_shared_conversion_run/)
+  assert.match(form,/post_kg_pool_conversion_run/)
+  assert.match(kgMigration,/WHERE id=v_input_id AND stage='semi_finished' AND unit='kg' AND current_stock>=v_total/)
   assert.match(page,/production_run_input_groups/)
 })
