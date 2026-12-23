@@ -47,18 +47,18 @@ BEGIN
  END IF;
  WITH receipts AS (
    SELECT p.id,p.order_id,p.amount,p.payment_method::text method,p.paystack_reference,
-     p.created_at,(p.created_at AT TIME ZONE 'Africa/Accra')::date day,
+     p.created_at,(p.created_at AT TIME ZONE 'Africa/Accra')::date AS day,
      o.order_number
    FROM public.payments p JOIN public.orders o ON o.id=p.order_id
    WHERE (p.created_at AT TIME ZONE 'Africa/Accra')::date BETWEEN p_start AND p_end
  ), refunds AS (
-   SELECT r.id,r.amount,r.created_at,(r.created_at AT TIME ZONE 'Africa/Accra')::date day,
+   SELECT r.id,r.amount,r.created_at,(r.created_at AT TIME ZONE 'Africa/Accra')::date AS day,
      p.order_id,o.order_number,r.reason
    FROM public.payment_refunds r JOIN public.payments p ON p.id=r.payment_id
    JOIN public.orders o ON o.id=p.order_id
    WHERE (r.created_at AT TIME ZONE 'Africa/Accra')::date BETWEEN p_start AND p_end
  ), expenses AS (
-   SELECT id,expense_date day,category,description,amount,paid_via,external_reference
+   SELECT id,expense_date AS day,category,description,amount,paid_via,external_reference
    FROM public.finance_expenses WHERE expense_date BETWEEN p_start AND p_end
  ), activity AS (
    SELECT 'receipt'::text kind,id::text entry_id,day,amount,order_number detail,method category,

@@ -12,8 +12,9 @@ export function LoginPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
+  const [forgot, setForgot] = useState(false)
 
-  const { user, signIn } = useAuthStore()
+  const { user, signIn, resetPassword } = useAuthStore()
   const addToast = useToastStore((s) => s.addToast)
 
   if (user) return <Navigate to="/" replace />
@@ -21,6 +22,14 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
+
+    if (forgot) {
+      const result = await resetPassword(email)
+      setLoading(false)
+      if (result.error) addToast(result.error, 'error')
+      else addToast('If that email has an account, a reset link is on its way. Check your inbox.')
+      return
+    }
 
     const result = await signIn(email, password)
 
@@ -74,10 +83,12 @@ export function LoginPage() {
           <div className="card p-8 shadow-elevated">
             <div className="mb-8">
               <h1 className="font-display text-2xl font-bold text-slate-900">
-                Welcome back
+                {forgot ? 'Reset your password' : 'Welcome back'}
               </h1>
               <p className="mt-1.5 text-sm text-slate-500">
-                Sign in to {BRAND.appName}. Employees register using a one-time code issued by an administrator.
+                {forgot
+                  ? 'Enter your email and we will send you a link to choose a new password.'
+                  : `Sign in to ${BRAND.appName}. Employees register using a one-time code issued by an administrator.`}
               </p>
             </div>
 
@@ -90,6 +101,7 @@ export function LoginPage() {
                 required
                 placeholder="you@purifaventures.com"
               />
+              {!forgot && <>
               <Input
                 label="Password"
                 type="password"
@@ -99,9 +111,14 @@ export function LoginPage() {
                 minLength={6}
                 placeholder="••••••••"
               />
+              </>}
               <Button type="submit" loading={loading} className="w-full !py-3">
-                Sign In
+                {forgot ? 'Send reset link' : 'Sign In'}
               </Button>
+              <button type="button" onClick={() => setForgot((v) => !v)}
+                className="block w-full text-center text-sm font-semibold text-brand-700 hover:underline">
+                {forgot ? 'Back to sign in' : 'Forgot password?'}
+              </button>
             </form>
 
             <p className="mt-3 text-center text-sm text-slate-500">

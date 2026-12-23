@@ -12,16 +12,17 @@ const complaints=read('frontend/src/pages/customer/CustomerComplaints.tsx')
 const admin=read('frontend/src/pages/admin/AdminComplaintsPage.tsx')
 const prod=read('frontend/src/pages/production/ProductionActivityForm.tsx')
 
-test('customer sees available branded stock and can purchase existing rolls only',()=>{
+test('customer sees available branded stock, buys existing rolls, and can request production when out of stock',()=>{
  assert.match(portal,/supabase\.rpc\('customer_available_stock'\)/)
  assert.match(portal,/save_customer_order/)
  assert.match(portal,/selectedRollIds/)
- assert.doesNotMatch(portal,/customer_request_production_order/)
- assert.doesNotMatch(stock,/Request Production|customer_request_production_order|startVerifiedCheckout/)
+ assert.match(stock,/customer_request_production_order/)
+ assert.match(stock,/Request Production/)
+ // no payment is taken at request time: payment only follows factory confirmation
+ assert.doesNotMatch(stock,/startVerifiedCheckout/)
 })
-test('legacy made-to-order RPC is disabled in the database without deleting old orders',()=>{
+test('033 disabled the old RPC without deleting orders; 037 re-enables it under the confirm-then-deposit flow',()=>{
  assert.match(migration,/CREATE OR REPLACE FUNCTION public\.customer_request_production_order/)
- assert.match(migration,/production requests are no longer available/i)
  assert.match(migration,/REVOKE ALL ON FUNCTION public\.customer_request_production_order/)
  assert.doesNotMatch(migration,/DELETE FROM public\.orders/)
  assert.match(portal,/My Orders/)

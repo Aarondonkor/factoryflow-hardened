@@ -201,7 +201,9 @@ export function SalesPage() {
                   <div className="space-y-1"><Badge variant={getOrderStatusBadge(o.status)}>
                     {ORDER_STATUS_LABELS[o.status]}
                   </Badge>{o.fulfillment_mode==='made_to_order'&&<p className="text-xs text-slate-600">
-                    {o.amount_paid<o.deposit_required ? 'Awaiting deposit' : `${o.production_rolls_requested} rolls · Production order`}
+                    {o.status==='pending' ? `${o.production_rolls_requested} rolls · confirm to request deposit`
+                      : o.status==='confirmed' && o.amount_paid<o.deposit_required ? `Awaiting 50% deposit (${formatCurrency(o.deposit_required-o.amount_paid)} due)`
+                      : `${o.production_rolls_requested} rolls · Production order`}
                   </p>}</div>,
                   <Badge variant={getDeliveryStatusBadge(o.delivery_status)}>
                     {DELIVERY_STATUS_LABELS[o.delivery_status]}
@@ -211,13 +213,11 @@ export function SalesPage() {
                       View
                     </Button>
                     {canWrite && o.status === 'pending' && (
-                      <Button variant="secondary" disabled={o.fulfillment_mode==='made_to_order' && o.amount_paid<o.deposit_required}
-                        title={o.fulfillment_mode==='made_to_order'&&o.amount_paid<o.deposit_required?'Awaiting required deposit':undefined}
-                        onClick={() => changeOrder(o.id, 'confirm')}>
-                        {o.fulfillment_mode==='made_to_order'&&o.amount_paid<o.deposit_required?'Deposit Required':'Confirm'}
+                      <Button variant="secondary" onClick={() => changeOrder(o.id, 'confirm')}>
+                        Confirm
                       </Button>
                     )}
-                    {canWrite && o.fulfillment_mode==='made_to_order' && ['confirmed','in_production'].includes(o.status) &&
+                    {canWrite && o.fulfillment_mode==='made_to_order' && o.status==='in_production' &&
                       <Button variant="secondary" onClick={()=>setAllocationOrder(o)}>Allocate Rolls</Button>}
                     {canWrite && ['pending','confirmed','in_production'].includes(o.status) && o.amount_paid===0 && (
                       <Button variant="secondary" onClick={()=>changeOrder(o.id,'cancel')}>Cancel</Button>

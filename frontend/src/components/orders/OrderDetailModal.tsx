@@ -23,7 +23,7 @@ export function OrderDetailModal({ order, onClose, canPay = false }: OrderDetail
   const [loading, setLoading] = useState(true)
   const [paying, setPaying] = useState(false)
   const balance = order.balance_due
-  const depositDue = order.fulfillment_mode==='made_to_order' && order.status==='pending'
+  const depositDue = order.fulfillment_mode==='made_to_order' && order.status==='confirmed'
     ? Math.max(0,Number(order.deposit_required)-Number(order.amount_paid)) : 0
   const [rolls, setRolls] = useState<ProductRoll[]>([])
 
@@ -80,7 +80,7 @@ export function OrderDetailModal({ order, onClose, canPay = false }: OrderDetail
 
         {order.fulfillment_mode==='made_to_order' && <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-semibold">Made-to-order production: {order.production_rolls_requested} rolls ({formatKg(order.production_target_kg||0)} nominal)</p>
-          <p>Required advance deposit: {formatCurrency(order.deposit_required)} · {depositDue>0?`Still due: ${formatCurrency(depositDue)}`:'Deposit requirement met'}</p>
+          <p>Required deposit (50%): {formatCurrency(order.deposit_required)} · {order.status==='pending'?'Payable after the factory confirms your order':depositDue>0?`Still due: ${formatCurrency(depositDue)}`:'Deposit received: production validated'}</p>
           <p>Physical roll weights will be confirmed after production.</p>
         </div>}
 
@@ -180,10 +180,10 @@ export function OrderDetailModal({ order, onClose, canPay = false }: OrderDetail
           </Button>}
           {canPay && balance > 0 && order.status === 'pending' && depositDue===0 && (
             <p className="mr-auto self-center text-xs text-slate-500">
-              {order.fulfillment_mode==='made_to_order' ? 'Your production order is awaiting factory confirmation.' : "You can pay once we've confirmed your order."}
+              {order.fulfillment_mode==='made_to_order' ? 'Awaiting factory confirmation. After that, pay the 50% deposit to start production.' : "You can pay once we've confirmed your order."}
             </p>
           )}
-          {canPay && balance > 0 && order.status !== 'pending' && order.status !== 'cancelled' && (
+          {canPay && balance > 0 && depositDue===0 && order.status !== 'pending' && order.status !== 'cancelled' && (
             <Button onClick={handlePay} loading={paying}>
               Pay {formatCurrency(balance)} with Paystack
             </Button>

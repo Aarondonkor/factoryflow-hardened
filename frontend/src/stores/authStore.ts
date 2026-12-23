@@ -22,6 +22,8 @@ interface AuthState {
     address: string
   }) => Promise<{ error: string | null }>
   signUpStaff: (params: { email: string; password: string; code: string }) => Promise<{ error: string | null }>
+  resetPassword: (email: string) => Promise<{ error: string | null }>
+  updatePassword: (password: string) => Promise<{ error: string | null }>
   signOut: () => Promise<void>
   hasRole: (...roles: UserRole[]) => boolean
   canAccessModule: (module: 'dashboard' | 'production' | 'inventory' | 'sales' | 'hr' | 'settings') => boolean
@@ -103,6 +105,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         data: { employee_registration_code: code },
       },
     })
+    return { error: error?.message ?? null }
+  },
+
+  resetPassword: async (email) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    })
+    return { error: error?.message ?? null }
+  },
+
+  updatePassword: async (password) => {
+    const { error } = await supabase.auth.updateUser({ password })
     return { error: error?.message ?? null }
   },
 

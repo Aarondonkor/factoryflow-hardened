@@ -255,7 +255,7 @@ export function CustomerPortalPage() {
         onChange={(id) => setTab(id as Tab)}
       />
 
-      {tab === 'my-stock' && <CustomerStockPage stock={customerStock} approved={isApproved}/>}
+      {tab === 'my-stock' && <CustomerStockPage stock={customerStock} approved={isApproved} onRefresh={()=>fetchData(true)} onViewOrders={()=>{setTab('my-orders');fetchData(true)}}/>}
 
       {tab === 'place-order' && (
         <Card title={editingOrderId ? "Edit Pending Order" : "Place an Order"}>
@@ -447,8 +447,9 @@ export function CustomerPortalPage() {
                   formatCurrency(o.balance_due),
                   <div className="space-y-1"><Badge variant={getOrderStatusBadge(o.status)}>{ORDER_STATUS_LABELS[o.status]}</Badge>
                     {o.fulfillment_mode==='made_to_order' && <p className="text-xs text-slate-600">
-                      {o.status==='pending' && o.amount_paid<o.deposit_required ? 'Awaiting 50% deposit'
-                        : o.status==='pending' ? 'Awaiting factory confirmation' : 'Made to order'}
+                      {o.status==='pending' ? 'Awaiting factory confirmation'
+                        : o.status==='confirmed' && o.amount_paid<o.deposit_required ? 'Confirmed: pay 50% deposit to start production'
+                        : o.status==='in_production' ? 'Deposit received: in production' : 'Made to order'}
                     </p>}</div>,
                   <Badge variant={getDeliveryStatusBadge(o.delivery_status)}>
                     {DELIVERY_STATUS_LABELS[o.delivery_status]}
@@ -459,7 +460,7 @@ export function CustomerPortalPage() {
                       <Button variant="secondary" onClick={()=>startEditOrder(o)}>Edit</Button>
                       <Button variant="secondary" onClick={()=>cancelPendingOrder(o)}>Cancel</Button>
                     </>}
-                    {o.fulfillment_mode==='made_to_order' && o.status==='pending' && o.amount_paid===0 &&
+                    {o.fulfillment_mode==='made_to_order' && o.status==='pending' &&
                       <Button variant="secondary" onClick={()=>cancelPendingOrder(o)}>Cancel</Button>}
                   </div>,
                 ]}
@@ -484,12 +485,14 @@ export function CustomerPortalPage() {
                     </div>
                     <Button variant="secondary" className="w-full" onClick={() => setSelectedOrder(o)}>View Order</Button>
                     {o.fulfillment_mode==='made_to_order' && <p className="text-xs text-slate-600">
-                      {o.status==='pending' && o.amount_paid<o.deposit_required?'Awaiting 50% deposit':`Production order · ${o.production_rolls_requested||0} rolls`}</p>}
+                      {o.status==='pending' ? 'Awaiting factory confirmation'
+                      : o.status==='confirmed' && o.amount_paid<o.deposit_required ? 'Confirmed: pay 50% deposit'
+                      : `Production order · ${o.production_rolls_requested||0} rolls`}</p>}
                     {o.status==='pending' && o.fulfillment_mode!=='made_to_order' && <div className="flex gap-2">
                       <Button variant="secondary" onClick={()=>startEditOrder(o)}>Edit</Button>
                       <Button variant="secondary" onClick={()=>cancelPendingOrder(o)}>Cancel</Button>
                     </div>}
-                    {o.fulfillment_mode==='made_to_order' && o.status==='pending' && o.amount_paid===0 &&
+                    {o.fulfillment_mode==='made_to_order' && o.status==='pending' &&
                       <Button variant="secondary" onClick={()=>cancelPendingOrder(o)}>Cancel</Button>}
                   </div>
                 }

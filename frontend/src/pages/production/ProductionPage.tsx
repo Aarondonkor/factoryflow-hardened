@@ -12,6 +12,13 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { PageTabs } from '@/components/ui/PageTabs'
 import { ProductionRunForm } from './ProductionRunForm'
 import { DowntimeForm } from './DowntimeForm'
+import { ProductionRunDetailModal } from './ProductionRunDetailModal'
+
+interface QueueRow {
+  order_id: string; order_number: string; customer_name: string; product_name: string; finished_good_id: string
+  rolls_requested: number; target_kg: number; micron: number | null; delivery_date: string | null
+  validated_at: string | null; rolls_allocated: number
+}
 
 type Tab = 'runs' | 'activity' | 'downtime' | 'summary'
 
@@ -27,6 +34,8 @@ export function ProductionPage() {
   const [fetchError,setFetchError] = useState<string | null>(null)
   const [showRunForm, setShowRunForm] = useState(false)
   const [showDowntimeForm, setShowDowntimeForm] = useState(false)
+  const [detailRun, setDetailRun] = useState<ProductionRun | null>(null)
+  const [queue, setQueue] = useState<QueueRow[]>([])
 
   const canWrite = useAuthStore((s) => s.hasRole('admin', 'production_supervisor'))
   const addToast = useToastStore((s) => s.addToast)
@@ -64,6 +73,9 @@ const fetchData = useCallback(async (silent = false) => {
     setDowntimes(dtRes.data || [])
     setMachines(machRes.data || [])
     setRawMaterials(rawRes.data || [])
+    // Orders customers have placed, the factory confirmed and the 50% deposit validated. Optional: ignore if unavailable.
+    const queueRes = await supabase.rpc('production_queue')
+    if (!queueRes.error) setQueue((queueRes.data || []) as QueueRow[])
     setFinishedGoods(finRes.data || [])
     if (!silent) setLoading(false)
   }, [])
@@ -139,10 +151,27 @@ const fetchData = useCallback(async (silent = false) => {
         </div>)}</div>
       </Card>}
 
+      {tab === 'runs' && queue.length > 0 && (
+        <Card title="Orders to produce" subtitle="Customer orders confirmed by the factory with the 50% deposit paid. Produce these.">
+          <div className="space-y-2">
+            {Object.values(queue.reduce<Record<string, { name: string; rolls: number; kg: number }>>((acc, q) => {
+              const a = acc[q.finished_good_id] || (acc[q.finished_good_id] = { name: q.product_name, rolls: 0, kg: 0 })
+              a.rolls += q.rolls_requested - q.rolls_allocated; a.kg += Number(q.target_kg); return acc
+            }, {})).map((a) => <p key={a.name} className="text-sm font-semibold text-slate-900">{a.name}: make {a.rolls} rolls (about {formatNumber(a.kg)} kg)</p>)}
+            <ul className="divide-y divide-slate-100 text-sm text-slate-700">
+              {queue.map((q) => <li key={q.order_id} className="flex flex-wrap justify-between gap-2 py-1.5">
+                <span>{q.order_number} · {q.customer_name} · {q.product_name}{q.micron ? ` · ${q.micron} µm` : ''}</span>
+                <span>{q.rolls_requested} rolls · {formatNumber(Number(q.target_kg))} kg{q.delivery_date ? ` · due ${formatDate(q.delivery_date)}` : ''}</span>
+              </li>)}
+            </ul>
+          </div>
+        </Card>
+      )}
+
       {tab === 'runs' && (
         <Card title="Production Runs">
           <ResponsiveTable
-            headers={['Date', 'Shift', 'Machine', 'Operator', 'Product', 'Output', 'Consumed', 'Waste']}
+            headers={['Date', 'Shift', 'Machine', 'Operator', 'Product', 'Output', 'Consumed', 'Waste', 'Details']}
             isEmpty={runs.length === 0}
           >
             {runs.map((r) => {
@@ -188,6 +217,7 @@ const fetchData = useCallback(async (silent = false) => {
                     outputLines.map((line, i) => <p key={line.id} className={i ? 'text-xs mt-1' : 'font-medium'}>{formatNumber(line.qty)} {line.unit}</p>),
                     consumedLabel,
                     `${formatNumber(r.waste_quantity)} kg`,
+                    <Button key="v" variant="secondary" onClick={() => setDetailRun(r)}>View</Button>,
                   ]}
                   mobileCard={
                     <div className="space-y-1 text-sm">
@@ -208,6 +238,7 @@ const fetchData = useCallback(async (silent = false) => {
                           ? `${formatNumber(o.input_quantity_consumed || 0)} ${r.input_accounting_mode === 'allocated_kg' ? 'kg of' : 'units of'} ${o.input_product?.product_name || 'semi-finished input'}`
                           : 'historical input not recorded'}`}
                       </p>)}
+                      <Button variant="secondary" className="w-full" onClick={() => setDetailRun(r)}>View details</Button>
                     </div>
                   }
                 />
@@ -273,6 +304,8 @@ const fetchData = useCallback(async (silent = false) => {
           </Card>
         </div>
       )}
+
+      {detailRun && <ProductionRunDetailModal run={detailRun} onClose={() => setDetailRun(null)} />}
 
       {showRunForm && (
         <ProductionRunForm

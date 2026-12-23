@@ -6,6 +6,7 @@ import { CustomerLayout } from '@/components/layout/CustomerLayout'
 import { ProtectedRoute } from '@/routes/ProtectedRoute'
 import { RoleRoute } from '@/routes/RoleRoute'
 import { RoleGate } from '@/routes/RoleGate'
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { CustomerSignupPage } from '@/pages/customer/CustomerSignupPage'
 import { CustomerPortalPage } from '@/pages/customer/CustomerPortalPage'
@@ -30,6 +31,7 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/staff/signup" element={<StaffSignupPage />} />
         <Route path="/customer/signup" element={<CustomerSignupPage />} />
 

@@ -31,13 +31,14 @@ Deno.serve(async (req) => {
     if (order.status==='cancelled' || Number(order.balance_due)<=0)
       return response({ error: 'Order has no payable balance' }, 409, headers)
 
-    const isDeposit = order.status === 'pending'
-      && order.fulfillment_mode === 'made_to_order' && Number(order.deposit_required)>0
-    if (order.status==='pending' && !isDeposit)
+    // Production orders: the customer pays the 50% deposit only AFTER the factory confirms the order.
+    // That payment validates the order and moves it into production.
+    if (order.status==='pending')
       return response({ error: 'Order must be confirmed before payment' }, 409, headers)
+    const isDeposit = order.status === 'confirmed'
+      && order.fulfillment_mode === 'made_to_order' && Number(order.deposit_required)>0
+      && Number(order.amount_paid) < Number(order.deposit_required)
     const due = Number(order.deposit_required)-Number(order.amount_paid)
-    if (isDeposit && due<=0)
-      return response({ error: 'Required deposit already paid; await order confirmation' }, 409, headers)
 
     // A production deposit is ALWAYS server-priced. The caller cannot lower it.
     const requested = Number(body.amount)
